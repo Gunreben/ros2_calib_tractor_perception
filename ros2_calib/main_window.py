@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 import os
+import yaml
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -139,11 +140,38 @@ class MainWindow(QMainWindow):
         self.image_topic_combo.currentIndexChanged.connect(self.auto_select_camera_info)
         calib_topic_layout.addWidget(self.image_topic_combo, 0, 1, 1, 2)  # Span 2 columns
 
-        # CameraInfo topic selection
-        calib_topic_layout.addWidget(QLabel("CameraInfo Topic:"), 1, 0)
+        # CameraInfo topic selection with external file option
+        calib_topic_layout.addWidget(QLabel("CameraInfo Source:"), 1, 0)
+        self.camerainfo_source_combo = QComboBox()
+        self.camerainfo_source_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.camerainfo_source_combo.addItems(["From Rosbag Topic", "From External File"])
+        self.camerainfo_source_combo.currentTextChanged.connect(self.on_camerainfo_source_changed)
+        calib_topic_layout.addWidget(self.camerainfo_source_combo, 1, 1)
+        
+        # Container for camera info selection (topic or file)
+        self.camerainfo_container = QWidget()
+        self.camerainfo_layout = QHBoxLayout(self.camerainfo_container)
+        self.camerainfo_layout.setContentsMargins(0, 0, 0, 0)
+        
+        # Topic combo (initially visible)
         self.camerainfo_topic_combo = QComboBox()
         self.camerainfo_topic_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        calib_topic_layout.addWidget(self.camerainfo_topic_combo, 1, 1, 1, 2)  # Span 2 columns
+        self.camerainfo_layout.addWidget(self.camerainfo_topic_combo)
+        
+        # File selection widgets (initially hidden)
+        self.camerainfo_file_label = QLabel("No file selected")
+        self.camerainfo_file_label.setStyleSheet("padding: 5px; border: 1px solid gray; color: white;")
+        self.camerainfo_file_button = QPushButton("Browse...")
+        self.camerainfo_file_button.clicked.connect(self.select_camerainfo_file)
+        self.camerainfo_file_label.hide()
+        self.camerainfo_file_button.hide()
+        self.camerainfo_layout.addWidget(self.camerainfo_file_label)
+        self.camerainfo_layout.addWidget(self.camerainfo_file_button)
+        
+        calib_topic_layout.addWidget(self.camerainfo_container, 1, 2)
+        
+        # Store external camera info file path
+        self.external_camerainfo_file = None
 
         # PointCloud2 topic selection
         calib_topic_layout.addWidget(QLabel("PointCloud2 Topic:"), 2, 0)
@@ -528,8 +556,105 @@ class MainWindow(QMainWindow):
         self.pointcloud_topic_combo.addItems(pointcloud_topics)
         self.camerainfo_topic_combo.addItems(camerainfo_topics)
 
-        if image_topics and pointcloud_topics and camerainfo_topics:
-            self.proceed_button.setEnabled(True)
+        # Use the new proceed button state logic
+        self.update_proceed_button_state()
+
+    def on_camerainfo_source_changed(self, source):
+        """Handle camera info source change between rosbag topic and external file."""
+        if source == "From Rosbag Topic":
+            # Show topic combo, hide file widgets
+            self.camerainfo_topic_combo.show()
+            self.camerainfo_file_label.hide()
+            self.camerainfo_file_button.hide()
+            self.external_camerainfo_file = None
+        else:  # "From External File"
+            # Hide topic combo, show file widgets
+            self.camerainfo_topic_combo.hide()
+            self.camerainfo_file_label.show()
+            self.camerainfo_file_button.show()
+        
+        # Update proceed button availability
+        self.update_proceed_button_state()
+
+    def select_camerainfo_file(self):
+        """Open file dialog to select camera info calibration file."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, 
+            "Select Camera Calibration File", 
+            "/home/gunreben/ros2_ws/src/tractor_multi_cam_publisher/calibration", 
+            "YAML files (*.yaml *.yml);;All files (*)"
+        )
+        if file_path:
+            self.external_camerainfo_file = file_path
+            filename = os.path.basename(file_path)
+            self.camerainfo_file_label.setText(filename)
+            self.camerainfo_file_label.setStyleSheet("padding: 5px; border: 1px solid green; color: white;")
+            # Also show the filename in a tooltip for full path
+            self.camerainfo_file_label.setToolTip(file_path)
+            self.update_proceed_button_state()
+
+    def update_proceed_button_state(self):
+        """Update the proceed button state based on current selections."""
+        image_topics = self.image_topic_combo.count() > 0 and self.image_topic_combo.currentText()
+        pointcloud_topics = self.pointcloud_topic_combo.count() > 0 and self.pointcloud_topic_combo.currentText()
+        
+        # Check camera info availability based on source
+        camerainfo_available = False
+        if self.camerainfo_source_combo.currentText() == "From Rosbag Topic":
+            camerainfo_available = (self.camerainfo_topic_combo.count() > 0 and 
+                                  self.camerainfo_topic_combo.currentText())
+        else:  # "From External File"
+            camerainfo_available = self.external_camerainfo_file is not None
+        
+        self.proceed_button.setEnabled(image_topics and pointcloud_topics and camerainfo_available)
+
+    def load_external_camera_info(self, file_path):
+        """Load camera calibration from external YAML file and create mock CameraInfo message."""
+        try:
+            with open(file_path, 'r') as f:
+                # The file contains a single line with YAML-like data
+                content = f.read().strip()
+                
+                # Remove the comment lines and parse the data
+                lines = content.split('\n')
+                yaml_line = None
+                for line in lines:
+                    if line.strip() and not line.strip().startswith('#'):
+                        yaml_line = line.strip()
+                        break
+                
+                if not yaml_line:
+                    raise ValueError("No calibration data found in file")
+                
+                # Parse the YAML-like data (it's actually a dictionary format)
+                # Use yaml.safe_load instead of eval for safety
+                calib_data = yaml.safe_load(yaml_line)
+                
+                # Import here to avoid circular imports
+                from . import ros_utils
+                
+                # Create mock CameraInfo message
+                camera_info = ros_utils.CameraInfo()
+                
+                # Set basic properties
+                camera_info.width = calib_data['image_width']
+                camera_info.height = calib_data['image_height']
+                camera_info.distortion_model = calib_data['distortion_model']
+                
+                # Convert matrix data
+                camera_info.k = calib_data['camera_matrix']['data']
+                camera_info.d = calib_data['distortion_coefficients']['data']
+                camera_info.r = calib_data['rectification_matrix']['data']
+                camera_info.p = calib_data['projection_matrix']['data']
+                
+                # Create a mock header
+                camera_info.header = ros_utils.Header()
+                camera_info.header.frame_id = calib_data.get('camera_name', 'camera')
+                
+                return camera_info
+                
+        except Exception as e:
+            raise RuntimeError(f"Failed to load camera calibration from {file_path}: {e}")
 
     def auto_select_camera_info(self, index):
         if index == -1:  # No item selected
@@ -587,7 +712,14 @@ class MainWindow(QMainWindow):
 
         image_topic = self.image_topic_combo.currentText()
         pointcloud_topic = self.pointcloud_topic_combo.currentText()
-        camerainfo_topic = self.camerainfo_topic_combo.currentText()
+        
+        # Handle camera info source (rosbag topic vs external file)
+        using_external_camerainfo = (self.camerainfo_source_combo.currentText() == "From External File")
+        if using_external_camerainfo:
+            camerainfo_topic = "external_camerainfo"  # Placeholder name
+            external_camerainfo_msg = self.load_external_camera_info(self.external_camerainfo_file)
+        else:
+            camerainfo_topic = self.camerainfo_topic_combo.currentText()
 
         # Create topic type lookup dictionary
         self.progress_bar.setValue(10)
@@ -597,6 +729,10 @@ class MainWindow(QMainWindow):
         topic_types = {}
         for topic, msgtype, _ in self.topics:
             topic_types[topic] = msgtype
+
+        # Add external camera info to topic types if needed
+        if using_external_camerainfo:
+            topic_types[camerainfo_topic] = "sensor_msgs/msg/CameraInfo"
 
         # Find available TF topics
         tf_topics = []
@@ -610,8 +746,11 @@ class MainWindow(QMainWindow):
         topics_to_read = {
             image_topic: topic_types[image_topic],
             pointcloud_topic: topic_types[pointcloud_topic],
-            camerainfo_topic: topic_types[camerainfo_topic],
         }
+        
+        # Only add camera info to topics_to_read if it's from rosbag
+        if not using_external_camerainfo:
+            topics_to_read[camerainfo_topic] = topic_types[camerainfo_topic]
 
         # Add TF topics to the read list
         for tf_topic in tf_topics:
@@ -669,6 +808,26 @@ class MainWindow(QMainWindow):
     def on_processing_finished(self, raw_messages, topic_types, selected_topics_data):
         """Handle completion of rosbag processing."""
         print("[DEBUG] Rosbag processing completed successfully")
+
+        # Handle external camera info injection
+        camerainfo_topic = selected_topics_data["camerainfo_topic"]
+        if camerainfo_topic == "external_camerainfo":
+            # Load and inject external camera info
+            external_camerainfo_msg = self.load_external_camera_info(self.external_camerainfo_file)
+            
+            # For frame samples, add the camera info to each frame sample set
+            if "frame_samples" in raw_messages:
+                # Create camera info samples matching the number of other samples
+                image_topic = selected_topics_data["image_topic"]
+                if image_topic in raw_messages["frame_samples"]:
+                    num_samples = len(raw_messages["frame_samples"][image_topic])
+                    raw_messages["frame_samples"][camerainfo_topic] = [
+                        {"timestamp": 0, "data": external_camerainfo_msg, "topic_type": "sensor_msgs/msg/CameraInfo"}
+                        for _ in range(num_samples)
+                    ]
+            else:
+                # For single frame, just add the camera info message
+                raw_messages[camerainfo_topic] = external_camerainfo_msg
 
         # Check if we have frame samples (multiple frames)
         has_frame_samples = "frame_samples" in raw_messages and self.frame_count_spinbox.value() > 1
@@ -835,9 +994,16 @@ class MainWindow(QMainWindow):
         pointcloud_msg = convert_to_mock(
             raw_messages[pointcloud_topic], topic_types[pointcloud_topic]
         )
-        camerainfo_msg = convert_to_mock(
-            raw_messages[camerainfo_topic], topic_types[camerainfo_topic]
-        )
+        
+        # Handle external camera info case
+        if camerainfo_topic == "external_camerainfo":
+            # For external camera info, we already have the mock CameraInfo object
+            camerainfo_msg = raw_messages[camerainfo_topic]
+        else:
+            # For rosbag camera info, convert from raw message
+            camerainfo_msg = convert_to_mock(
+                raw_messages[camerainfo_topic], topic_types[camerainfo_topic]
+            )
 
         # Create calibration widget with initial transformation
         self.calibration_widget = CalibrationWidget(

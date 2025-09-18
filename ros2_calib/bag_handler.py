@@ -27,6 +27,24 @@ from rosbags.highlevel import AnyReader
 from rosbags.typesys import Stores, get_typestore
 
 
+def _get_reader_paths(bag_file):
+    """Determine the correct reader paths based on bag file structure."""
+    bag_path = Path(bag_file)
+    
+    if bag_path.suffix.lower() == '.mcap':
+        # For MCAP files, check if there's a metadata.yaml in the same directory
+        metadata_path = bag_path.parent / "metadata.yaml"
+        if metadata_path.exists():
+            # This is a ROS2 bag directory with MCAP storage - use directory approach
+            return [bag_path.parent]
+        else:
+            # This is a standalone MCAP file - use file approach
+            return [bag_path]
+    else:
+        # For non-MCAP, assume ROS2 bag directory structure
+        return [bag_path.parent]
+
+
 def get_topic_info(bag_file, ros_version="JAZZY"):
     """
     Get topic information from bag file as list of
@@ -36,7 +54,22 @@ def get_topic_info(bag_file, ros_version="JAZZY"):
     ros_store = getattr(Stores, f"ROS2_{ros_version}")
     typestore = get_typestore(ros_store)
     bag_path = Path(bag_file)
-    with AnyReader([bag_path.parent], default_typestore=typestore) as reader:
+    
+    # Determine the correct approach based on file structure
+    if bag_path.suffix.lower() == '.mcap':
+        # For MCAP files, check if there's a metadata.yaml in the same directory
+        metadata_path = bag_path.parent / "metadata.yaml"
+        if metadata_path.exists():
+            # This is a ROS2 bag directory with MCAP storage - use directory approach
+            reader_paths = [bag_path.parent]
+        else:
+            # This is a standalone MCAP file - use file approach
+            reader_paths = [bag_path]
+    else:
+        # For non-MCAP, assume ROS2 bag directory structure
+        reader_paths = [bag_path.parent]
+    
+    with AnyReader(reader_paths, default_typestore=typestore) as reader:
         for connection in reader.connections:
             topics.append((connection.topic, connection.msgtype, connection.msgcount))
     return topics
@@ -47,8 +80,23 @@ def get_total_message_count(bag_file, ros_version="JAZZY"):
     ros_store = getattr(Stores, f"ROS2_{ros_version}")
     typestore = get_typestore(ros_store)
     bag_path = Path(bag_file)
+    
+    # Determine the correct approach based on file structure
+    if bag_path.suffix.lower() == '.mcap':
+        # For MCAP files, check if there's a metadata.yaml in the same directory
+        metadata_path = bag_path.parent / "metadata.yaml"
+        if metadata_path.exists():
+            # This is a ROS2 bag directory with MCAP storage - use directory approach
+            reader_paths = [bag_path.parent]
+        else:
+            # This is a standalone MCAP file - use file approach
+            reader_paths = [bag_path]
+    else:
+        # For non-MCAP, assume ROS2 bag directory structure
+        reader_paths = [bag_path.parent]
+    
     total_count = 0
-    with AnyReader([bag_path.parent], default_typestore=typestore) as reader:
+    with AnyReader(reader_paths, default_typestore=typestore) as reader:
         for connection in reader.connections:
             total_count += connection.msgcount
     return total_count
@@ -72,8 +120,9 @@ def read_messages(bag_file, topics_to_read, ros_version="JAZZY"):
 
     ros_store = getattr(Stores, f"ROS2_{ros_version}")
     typestore = get_typestore(ros_store)
-    bag_path = Path(bag_file)
-    with AnyReader([bag_path.parent], default_typestore=typestore) as reader:
+    reader_paths = _get_reader_paths(bag_file)
+    
+    with AnyReader(reader_paths, default_typestore=typestore) as reader:
         for connection, timestamp, rawdata in reader.messages():
             if connection.topic in topics_needed:
                 msg = reader.deserialize(rawdata, connection.msgtype)
@@ -95,8 +144,9 @@ def read_single_messages(bag_file, topics_to_read, ros_version="JAZZY"):
     topics_needed = set(topics_to_read.keys())
     ros_store = getattr(Stores, f"ROS2_{ros_version}")
     typestore = get_typestore(ros_store)
-    bag_path = Path(bag_file)
-    with AnyReader([bag_path.parent], default_typestore=typestore) as reader:
+    reader_paths = _get_reader_paths(bag_file)
+    
+    with AnyReader(reader_paths, default_typestore=typestore) as reader:
         for connection, timestamp, rawdata in reader.messages():
             if connection.topic in topics_needed:
                 msg = reader.deserialize(rawdata, connection.msgtype)
@@ -111,9 +161,9 @@ def iterate_all_messages(bag_file: str, ros_version: str = "JAZZY"):
     """Generator to iterate through all messages in the rosbag efficiently."""
     ros_store = getattr(Stores, f"ROS2_{ros_version}")
     typestore = get_typestore(ros_store)
-    bag_path = Path(bag_file)
+    reader_paths = _get_reader_paths(bag_file)
 
-    with AnyReader([bag_path.parent], default_typestore=typestore) as reader:
+    with AnyReader(reader_paths, default_typestore=typestore) as reader:
         for connection, timestamp, rawdata in reader.messages():
             msg = reader.deserialize(rawdata, connection.msgtype)
             yield timestamp, connection.topic, msg
